@@ -1,0 +1,957 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TONY STUDIO - AI 商品攝影產生器</title>
+    
+    <!-- 載入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- 載入 React 和 ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- 載入 Babel 用於解析 JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- 載入 Framer Motion -->
+    <script src="https://unpkg.com/framer-motion@10.16.4/dist/framer-motion.js"></script>
+
+    <!-- 載入 JSZip -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap');
+        body { font-family: 'Noto Sans TC', sans-serif; background-color: #0f172a; color: #e2e8f0; }
+        .custom-scrollbar::-webkit-scrollbar { width: 8px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: #1e293b; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #475569; border-radius: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #64748b; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useMemo, useRef, useEffect } = React;
+        const { motion, AnimatePresence } = window.Motion;
+
+        // --- Helper Functions ---
+        const toBase64 = file => new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.readAsDataURL(file);
+            reader.onload = () => resolve(reader.result.split(',')[1]);
+            reader.onerror = error => reject(error);
+        });
+
+        const generateImageWithRetry = async (parts, apiKey, totalAttempts = 3) => {
+            let lastError;
+            for (let attempt = 1; attempt <= totalAttempts; attempt++) {
+                try {
+                    // Using the image preview model for image-to-image/generation
+                    // Updated model name as requested
+                    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=${apiKey}`;
+                    
+                    const payload = {
+                        contents: [{ parts }],
+                        generationConfig: {
+                            responseModalities: ['IMAGE']
+                        },
+                    };
+
+                    const response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload),
+                    });
+
+                    if (!response.ok) {
+                        const errorText = await response.text().catch(() => 'Could not retrieve error text');
+                        console.error(`API Error on attempt ${attempt} (status ${response.status}):`, errorText);
+                        throw new Error(`API request failed with status ${response.status}: ${errorText}`);
+                    }
+
+                    const result = await response.json();
+                    const base64Data = result?.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData?.data;
+
+                    if (base64Data) {
+                        return `data:image/png;base64,${base64Data}`;
+                    }
+                    
+                    const finishReason = result.candidates?.[0]?.finishReason || 'Unknown';
+                    console.warn(`Image generation failed on attempt ${attempt}. Reason: ${finishReason}`, { safetyRatings: result.candidates?.[0]?.safetyRatings });
+                    lastError = new Error(`API failed to generate image. Reason: ${finishReason}.`);
+
+                } catch (error) {
+                    lastError = error;
+                    console.error(`Attempt ${attempt}/${totalAttempts} failed:`, error);
+                    if (attempt < totalAttempts) await new Promise((res) => setTimeout(res, 1000 * Math.pow(2, attempt)));
+                }
+            }
+            throw new Error(`Image generation failed after ${totalAttempts} attempts. Last error: ${lastError?.message || 'Unknown error'}`);
+        };
+
+        // --- Icons ---
+        const IconSparkles = ({className = "w-6 h-6"}) => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456ZM16.894 20.567 16.5 21.75l-.394-1.183a2.25 2.25 0 0 0-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 0 0 1.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 0 0 1.423 1.423l1.183.394-1.183.394a2.25 2.25 0 0 0-1.423 1.423Z" /></svg>;
+        const IconXMark = ({ className = "w-6 h-6" }) => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18 18 6M6 6l12 12" /></svg>;
+        const IconDownload = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" /></svg>;
+        const IconArrowPath = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 11.667 0l3.181-3.183m-4.991-2.691v4.992h-4.992m0 0-3.181-3.183a8.25 8.25 0 0 1 11.667 0l3.181 3.183" /></svg>;
+        const IconUpload = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6 text-slate-500"><path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5" /></svg>
+        const IconPhoto = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-12 h-12 text-slate-500"><path strokeLinecap="round" strokeLinejoin="round" d="m2.25 15.75 5.159-5.159a2.25 2.25 0 0 1 3.182 0l5.159 5.159m-1.5-1.5 1.409-1.409a2.25 2.25 0 0 1 3.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 0 0 1.5-1.5V6a1.5 1.5 0 0 0-1.5-1.5H3.75A1.5 1.5 0 0 0 2.25 6v12a1.5 1.5 0 0 0 1.5 1.5Zm10.5-11.25h.008v.008h-.008V8.25Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z" /></svg>
+        const IconPlus = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>;
+        const IconMagic = ({ className = "w-5 h-5" }) => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456ZM16.894 20.567 16.5 21.75l-.394-1.183a2.25 2.25 0 0 0-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 0 0 1.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 0 0 1.423 1.423l1.183.394-1.183.394a2.25 2.25 0 0 0-1.423 1.423Z" /></svg>;
+        const IconShare = ({ className = "w-5 h-5" }) => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M7.217 10.907a2.25 2.25 0 1 0 0 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186 9.566-5.314m-9.566 7.5 9.566 5.314m0 0a2.25 2.25 0 1 0 3.935 2.186 2.25 2.25 0 0 0-3.935-2.186Zm0-12.814a2.25 2.25 0 1 0 3.933-2.185 2.25 2.25 0 0 0-3.933 2.185Z" /></svg>;
+        const IconCopy = ({ className = "w-5 h-5" }) => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 0 1-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 0 1 1.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 0 0-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 0 1-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 0 0-3.375-3.375h-1.5" /></svg>;
+        const IconKey = ({ className = "w-6 h-6" }) => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 5.25a3 3 0 0 1 3 3m3 0a6 6 0 0 1-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1 1 21.75 8.25Z" /></svg>;
+
+        // --- UI Components ---
+        const Button = ({ children, onClick, disabled, primary = false, className = '' }) => (
+            <button onClick={onClick} disabled={disabled} className={`px-6 py-2.5 rounded-lg font-semibold tracking-wider uppercase transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 transform active:scale-95 ${primary ? "bg-indigo-600 text-white hover:bg-indigo-500 shadow-lg shadow-indigo-500/30 hover:shadow-indigo-500/40" : "bg-slate-700 text-slate-300 hover:bg-slate-600"} ${className}`}>
+                {children}
+            </button>
+        );
+
+        const Section = ({ title, description, children, step, optional = false, className="" }) => (
+            <div className={`mb-8 p-6 bg-slate-800/50 rounded-xl border border-slate-700 ${className}`}>
+                <div className="flex items-start justify-between mb-5">
+                    <div>
+                        <h3 className="text-xl font-bold text-white flex items-center gap-3">
+                            <span className="flex items-center justify-center w-8 h-8 rounded-full bg-indigo-600 text-white font-bold text-lg">{step}</span>
+                            {title}
+                            {optional && <span className="text-xs font-normal text-slate-400 bg-slate-700 px-2 py-0.5 rounded-full">選填</span>}
+                        </h3>
+                        {description && <p className="text-sm text-slate-400 mt-2 ml-11">{description}</p>}
+                    </div>
+                </div>
+                {children}
+            </div>
+        );
+
+        const ImageUploader = ({ onImageUpload, preview, title, description, className = 'aspect-square' }) => {
+            const fileInputRef = useRef(null);
+            return (
+                <div onClick={() => fileInputRef.current.click()} className={`bg-slate-800 rounded-lg flex flex-col items-center justify-center relative border-2 border-dashed border-slate-700 p-4 cursor-pointer hover:border-indigo-500 transition-colors duration-300 group ${className}`}>
+                    <input type="file" ref={fileInputRef} onChange={e => e.target.files.length > 0 && onImageUpload(e.target.files[0])} accept="image/png, image/jpeg" className="hidden" />
+                    {preview ? (
+                        <>
+                            <img src={preview} alt="已上傳圖片" className="max-w-full max-h-full object-contain rounded-md z-10" />
+                            <div className="absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-sm font-semibold z-20">點擊更換圖片</div>
+                        </>
+                    ) : (
+                        <div className="text-center">
+                            {title === "主要商品" ? <IconPhoto /> : <IconUpload />}
+                            <p className="mt-2 text-sm font-semibold text-slate-300">{title}</p>
+                            <p className="text-xs text-slate-500">{description}</p>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const ResultCard = ({ result, onRegenerate, onDownload, onPreview, onGenerateCopy }) => {
+            const getAspectRatioClass = (ratio) => {
+                switch (ratio) {
+                    case '1:1': return 'aspect-square';
+                    case '4:5': return 'aspect-[4/5]';
+                    case '16:9': return 'aspect-video';
+                    case '9:16': return 'aspect-[9/16]';
+                    case '4:3': return 'aspect-[4/3]';
+                    default: return 'aspect-square';
+                }
+            };
+            const baseClasses = `rounded-lg overflow-hidden group relative bg-slate-800 ${getAspectRatioClass(result.aspectRatio)}`;
+            
+            if (result.status === 'pending' || result.status === 'regenerating') {
+                return (
+                    <div className={`${baseClasses} flex flex-col items-center justify-center`}>
+                        <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-indigo-500"></div>
+                        <p className="text-sm text-slate-400 mt-2">{result.status === 'regenerating' ? '更新中...' : `生成中 #${result.id}`}</p>
+                    </div>
+                );
+            }
+            if (result.status === 'failed') {
+                return (
+                    <div className={`${baseClasses} border-2 border-dashed border-red-500/50 flex flex-col p-4 text-center items-center justify-center`}>
+                        <p className="text-red-400 text-sm font-semibold mb-2">生成失敗</p>
+                        <button onClick={onRegenerate} className="px-3 py-1 text-xs bg-indigo-600 text-white rounded-md hover:bg-indigo-500">重試</button>
+                    </div>
+                );
+            }
+            return (
+                <div className={baseClasses}>
+                    <img src={result.imageUrl} alt={`Generated product shot ${result.id}`} className="w-full h-full object-cover" />
+                    <div className="absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center p-2 gap-2">
+                        <div className="flex flex-col gap-2 w-4/5">
+                            <button onClick={onPreview} className="w-full text-center py-2 text-sm bg-indigo-500 text-white rounded-md hover:bg-indigo-600 transition-colors font-semibold">放大預覽</button>
+                            <button onClick={onGenerateCopy} className="w-full text-center py-2 text-sm bg-white/90 text-slate-900 rounded-md hover:bg-white transition-colors font-semibold flex items-center justify-center gap-2">
+                                <IconShare className="w-4 h-4"/> 社群貼文
+                            </button>
+                            <div className="flex justify-center gap-2 mt-1">
+                                <button onClick={onRegenerate} className="p-2 rounded-full bg-white/20 text-white hover:bg-white/40 transition-colors" title="再次生成"><IconArrowPath /></button>
+                                <button onClick={onDownload} className="p-2 rounded-full bg-white/20 text-white hover:bg-white/40 transition-colors" title="下載"><IconDownload /></button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        const EnlargePreviewModal = ({ imageUrl, onClose }) => {
+            if (!imageUrl) return null;
+            return (
+                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4" onClick={onClose}>
+                    <motion.div initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.9, opacity: 0 }} className="relative" onClick={e => e.stopPropagation()}>
+                        <img src={imageUrl} alt="放大預覽" className="max-w-[90vw] max-h-[90vh] rounded-lg shadow-2xl" />
+                        <button onClick={onClose} className="absolute -top-4 -right-4 w-10 h-10 bg-white rounded-full flex items-center justify-center text-slate-800 hover:scale-110 transition-transform shadow-lg"><IconXMark /></button>
+                    </motion.div>
+                </motion.div>
+            );
+        };
+
+        const SocialMediaModal = ({ isOpen, onClose, data, isLoading }) => {
+            const copyToClipboard = (text) => {
+                navigator.clipboard.writeText(text);
+            };
+
+            if (!isOpen) return null;
+
+            return (
+                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4" onClick={onClose}>
+                    <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }} className="bg-slate-900 w-full max-w-2xl rounded-xl border border-slate-700 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]" onClick={e => e.stopPropagation()}>
+                        <div className="p-6 border-b border-slate-800 flex justify-between items-center bg-slate-800/50">
+                            <h3 className="text-xl font-bold text-white flex items-center gap-2">
+                                <span className="p-1.5 bg-indigo-500/20 text-indigo-400 rounded-lg"><IconShare className="w-5 h-5"/></span>
+                                AI 社群貼文小幫手
+                            </h3>
+                            <button onClick={onClose} className="text-slate-400 hover:text-white"><IconXMark /></button>
+                        </div>
+                        
+                        <div className="p-6 overflow-y-auto custom-scrollbar">
+                            {isLoading ? (
+                                <div className="flex flex-col items-center justify-center py-12 text-slate-400">
+                                    <div className="animate-spin rounded-full h-10 w-10 border-t-2 border-b-2 border-indigo-500 mb-4"></div>
+                                    <p>AI 正在撰寫吸睛貼文...</p>
+                                </div>
+                            ) : data ? (
+                                <div className="space-y-6">
+                                    <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
+                                        <div className="flex justify-between items-center mb-2">
+                                            <h4 className="font-semibold text-indigo-400 text-sm uppercase tracking-wider">Instagram 貼文</h4>
+                                            <button onClick={() => copyToClipboard(data.caption)} className="text-xs flex items-center gap-1 text-slate-400 hover:text-white transition-colors"><IconCopy className="w-4 h-4"/> 複製</button>
+                                        </div>
+                                        <p className="text-slate-200 whitespace-pre-wrap text-sm leading-relaxed">{data.caption}</p>
+                                    </div>
+
+                                    <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
+                                        <div className="flex justify-between items-center mb-2">
+                                            <h4 className="font-semibold text-indigo-400 text-sm uppercase tracking-wider">熱門 Hashtags</h4>
+                                            <button onClick={() => copyToClipboard(data.hashtags)} className="text-xs flex items-center gap-1 text-slate-400 hover:text-white transition-colors"><IconCopy className="w-4 h-4"/> 複製</button>
+                                        </div>
+                                        <p className="text-blue-300 text-sm leading-relaxed">{data.hashtags}</p>
+                                    </div>
+                                    
+                                    <div className="bg-slate-800 rounded-lg p-4 border border-slate-700">
+                                        <div className="flex justify-between items-center mb-2">
+                                            <h4 className="font-semibold text-indigo-400 text-sm uppercase tracking-wider">行銷短語 (Hook)</h4>
+                                            <button onClick={() => copyToClipboard(data.hook)} className="text-xs flex items-center gap-1 text-slate-400 hover:text-white transition-colors"><IconCopy className="w-4 h-4"/> 複製</button>
+                                        </div>
+                                        <p className="text-slate-200 text-sm italic border-l-2 border-indigo-500 pl-3 py-1">{data.hook}</p>
+                                    </div>
+                                </div>
+                            ) : (
+                                <div className="text-center py-12">
+                                    <p className="text-slate-400">點擊下方按鈕開始生成</p>
+                                </div>
+                            )}
+                        </div>
+                    </motion.div>
+                </motion.div>
+            );
+        };
+
+        const ApiKeyModal = ({ onSave }) => {
+            const [inputKey, setInputKey] = useState('');
+            
+            return (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900 p-4">
+                    <div className="bg-slate-800 max-w-md w-full rounded-2xl shadow-2xl border border-slate-700 p-8 text-center">
+                        <div className="w-16 h-16 bg-indigo-600 rounded-full flex items-center justify-center mx-auto mb-6 shadow-lg shadow-indigo-500/30">
+                            <IconKey className="w-8 h-8 text-white" />
+                        </div>
+                        <h2 className="text-2xl font-bold text-white mb-2">歡迎使用 TONY STUDIO</h2>
+                        <h3 className="text-xl font-medium text-indigo-400 mb-4">AI 商品攝影產生器</h3>
+                        <p className="text-slate-400 mb-6 text-sm leading-relaxed">
+                            這是一個單機版應用程式。為了讓 AI 運作，請輸入您個人的 Google Gemini API Key。您的金鑰僅會儲存在您自己的瀏覽器中，不會傳送給第三方。
+                        </p>
+                        
+                        <input 
+                            type="password" 
+                            value={inputKey}
+                            onChange={(e) => setInputKey(e.target.value)}
+                            placeholder="貼上您的 API Key (AIza...)"
+                            className="w-full bg-slate-900 border border-slate-600 rounded-lg px-4 py-3 text-white focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none mb-4 text-center tracking-wide"
+                        />
+                        
+                        <Button onClick={() => onSave(inputKey)} primary disabled={!inputKey.trim()} className="w-full justify-center">
+                            開始創作
+                        </Button>
+                        
+                        <div className="mt-6 text-xs text-slate-500">
+                            <p>還沒有 Key 嗎？ <a href="https://aistudio.google.com/app/apikey" target="_blank" className="text-indigo-400 hover:text-indigo-300 underline">點此前往 Google AI Studio 免費申請</a></p>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // --- Main App Component ---
+        const App = () => {
+            // --- API Key State ---
+            const [apiKey, setApiKey] = useState(() => {
+                return localStorage.getItem('gemini_api_key') || '';
+            });
+
+            // --- App State ---
+            const [productImage, setProductImage] = useState(null);
+            const [logoImages, setLogoImages] = useState([]);
+            const [productDescription, setProductDescription] = useState('');
+            const [aspectRatio, setAspectRatio] = useState('1:1');
+            const [composition, setComposition] = useState(['clean']);
+            const [generatedImages, setGeneratedImages] = useState([]);
+            const [isLoading, setIsLoading] = useState(false);
+            const [loadingMessage, setLoadingMessage] = useState('');
+            const [isSloganLoading, setIsSloganLoading] = useState(false);
+            const [enlargedImageUrl, setEnlargedImageUrl] = useState(null);
+            const [error, setError] = useState(null);
+            
+            const [suggestedStyles, setSuggestedStyles] = useState([]);
+            const [selectedStyle, setSelectedStyle] = useState(null);
+            const [isAnalyzingStyles, setIsAnalyzingStyles] = useState(false);
+            
+            const [socialModalOpen, setSocialModalOpen] = useState(false);
+            const [socialData, setSocialData] = useState(null);
+            const [isSocialLoading, setIsSocialLoading] = useState(false);
+            const [currentSocialImage, setCurrentSocialImage] = useState(null);
+
+            const resultsRef = useRef(null);
+            const logoFileInputRef = useRef(null);
+            
+            // --- Save API Key Handler ---
+            const handleSaveApiKey = (key) => {
+                if (key && key.trim().length > 0) {
+                    setApiKey(key.trim());
+                    localStorage.setItem('gemini_api_key', key.trim());
+                }
+            };
+
+            const handleLogout = () => {
+                if(confirm("確定要清除 API Key 並登出嗎？")) {
+                    setApiKey('');
+                    localStorage.removeItem('gemini_api_key');
+                }
+            };
+
+            const handleSingleImageUpload = async (file, setter) => {
+                const base64 = await toBase64(file);
+                setter({ file, base64, preview: URL.createObjectURL(file) });
+                setSuggestedStyles([]);
+                setSelectedStyle(null);
+            };
+
+            const handleMultiImageUpload = async (files) => {
+                const fileList = Array.from(files);
+                for (const file of fileList) {
+                    if (logoImages.length < 5) {
+                        const base64 = await toBase64(file);
+                        const newLogo = { id: Date.now() + Math.random(), file, base64, preview: URL.createObjectURL(file) };
+                        setLogoImages(prev => [...prev, newLogo]);
+                    }
+                }
+            };
+            
+            const removeLogo = (id) => {
+                setLogoImages(prev => prev.filter(logo => logo.id !== id));
+            };
+            
+            const handleCompositionChange = (optId) => {
+                setComposition(prev => {
+                    if (optId === 'clean') {
+                        return ['clean'];
+                    }
+                    const withoutClean = prev.filter(item => item !== 'clean');
+                    const isSelected = withoutClean.includes(optId);
+                    let newSelection;
+                    if (isSelected) {
+                        newSelection = withoutClean.filter(item => item !== optId);
+                    } else {
+                        newSelection = [...withoutClean, optId];
+                    }
+                    if (newSelection.length === 0) {
+                        return ['clean'];
+                    }
+                    return newSelection;
+                });
+            };
+            
+            const handleAnalyzeProductStyles = async () => {
+                if (!productImage) return;
+                setIsAnalyzingStyles(true);
+                setError(null);
+                try {
+                    // Updated model version
+                    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+                    
+                    const prompt = `You are an expert Creative Director. Analyze this product image. Suggest 4 distinct, high-quality commercial photography art directions that would make this product look amazing. 
+                    For each style, provide a 'title' (short, catchy, in Traditional Chinese 繁體中文) and a 'description' (visual details about lighting, background, props, in Traditional Chinese 繁體中文).
+                    Return ONLY a JSON object with a 'styles' array containing these objects.`;
+
+                    const payload = {
+                        contents: [{ 
+                            parts: [
+                                { text: prompt },
+                                { inlineData: { mimeType: productImage.file.type, data: productImage.base64 } }
+                            ] 
+                        }],
+                        generationConfig: {
+                            responseMimeType: "application/json",
+                            responseSchema: {
+                                type: "OBJECT",
+                                properties: {
+                                    "styles": { 
+                                        type: "ARRAY", 
+                                        items: { 
+                                            type: "OBJECT",
+                                            properties: {
+                                                "title": { type: "STRING" },
+                                                "description": { type: "STRING" }
+                                            },
+                                            required: ["title", "description"]
+                                        } 
+                                    }
+                                },
+                                required: ["styles"]
+                            }
+                        }
+                    };
+                    
+                    const response = await fetch(apiUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                    if (!response.ok) {
+                        const errorText = await response.text();
+                        console.error("API Error Details:", errorText);
+                        throw new Error(`API Error: ${response.status}`);
+                    }
+                    
+                    const result = await response.json();
+                    const jsonText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                    const parsed = JSON.parse(jsonText);
+                    setSuggestedStyles(parsed.styles);
+                    
+                } catch (e) {
+                    console.error(e);
+                    setError("風格分析失敗，請檢查 API Key 是否正確。");
+                } finally {
+                    setIsAnalyzingStyles(false);
+                }
+            };
+
+            const handleGenerateSlogan = async () => {
+                if (!productImage) {
+                    setError("請先上傳商品圖片，AI 才能為您生成標語。");
+                    return;
+                }
+                setIsSloganLoading(true);
+                setError(null);
+                try {
+                    // Updated model version
+                    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+                    const payload = {
+                        contents: [{ 
+                            parts: [
+                                { text: `You are a world-class marketing copywriter. Analyze the following product image. Your task is to generate a compelling title and a descriptive subtitle for a high-end product advertisement, in Traditional Chinese. The title should be short and impactful (around 5-10 characters). The subtitle should elaborate slightly on the product's essence or key feature (around 10-20 characters).` },
+                                { inlineData: { mimeType: productImage.file.type, data: productImage.base64 } }
+                            ] 
+                        }],
+                        generationConfig: {
+                            responseMimeType: "application/json",
+                            responseSchema: {
+                                type: "OBJECT",
+                                properties: {
+                                    "title": { "type": "STRING" },
+                                    "subtitle": { "type": "STRING" }
+                                },
+                                required: ["title", "subtitle"]
+                            }
+                        }
+                    };
+                    const response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    if (!response.ok) {
+                        const errorText = await response.text();
+                        console.error("API Error Details:", errorText);
+                        throw new Error(`API request failed with status ${response.status}`);
+                    }
+                    const result = await response.json();
+                    const jsonText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                    if (jsonText) {
+                        const parsedJson = JSON.parse(jsonText);
+                        const formattedText = `${parsedJson.title}\n${parsedJson.subtitle}`;
+                        setProductDescription(formattedText);
+                    } else {
+                        throw new Error("未能從 AI 回應中提取標題與副標題。");
+                    }
+                } catch (err) {
+                    console.error("Slogan generation failed:", err);
+                    setError("標題/副標題生成失敗，請檢查 API Key。");
+                } finally {
+                    setIsSloganLoading(false);
+                }
+            };
+
+            const openSocialModal = async (imageUrl) => {
+                setSocialModalOpen(true);
+                setCurrentSocialImage(imageUrl);
+                setSocialData(null);
+                setIsSocialLoading(true);
+
+                try {
+                    let base64Data = imageUrl.split(',')[1];
+                    // Updated model version
+                    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+                    
+                    const prompt = `You are a social media manager. Based on this generated product image and the product description provided below, write an engaging social media post (in Traditional Chinese).
+                    Product Description: "${productDescription}"
+                    
+                    Return a JSON object with:
+                    1. 'caption': An engaging Instagram caption with emojis.
+                    2. 'hashtags': A string of 10-15 relevant hashtags.
+                    3. 'hook': A short, punchy marketing one-liner/hook.`;
+
+                    const payload = {
+                        contents: [{ 
+                            parts: [
+                                { text: prompt },
+                                { inlineData: { mimeType: "image/png", data: base64Data } }
+                            ] 
+                        }],
+                        generationConfig: {
+                            responseMimeType: "application/json",
+                            responseSchema: {
+                                type: "OBJECT",
+                                properties: {
+                                    "caption": { type: "STRING" },
+                                    "hashtags": { type: "STRING" },
+                                    "hook": { type: "STRING" }
+                                },
+                                required: ["caption", "hashtags", "hook"]
+                            }
+                        }
+                    };
+                    
+                    const response = await fetch(apiUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                    if (!response.ok) {
+                        const errorText = await response.text();
+                        console.error("API Error Details:", errorText);
+                        throw new Error(`API Error: ${response.status}`);
+                    }
+
+                    const result = await response.json();
+                    const jsonText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                    setSocialData(JSON.parse(jsonText));
+
+                } catch (e) {
+                    console.error(e);
+                    setSocialData({ caption: "生成失敗，請稍後再試。", hashtags: "", hook: "" });
+                } finally {
+                    setIsSocialLoading(false);
+                }
+            };
+
+            const downloadImage = async (imageUrl, id) => {
+                try {
+                    const response = await fetch(imageUrl);
+                    const blob = await response.blob();
+                    const link = document.createElement('a');
+                    link.href = URL.createObjectURL(blob);
+                    link.download = `TONY_STUDIO_PRODUCT_SHOT_${id}.png`;
+                    document.body.appendChild(link);
+                    link.click();
+                    document.body.removeChild(link);
+                } catch(e) { setError('下載圖片失敗。'); console.error("下載失敗: ", e); }
+            };
+            
+            const handleDownloadAll = async () => {
+                if (!window.JSZip) { setError('下載工具尚未載入完成，請稍後再試。'); return; }
+                const zip = new window.JSZip();
+                const successfulItems = generatedImages.filter(item => item.status === 'success' && item.imageUrl);
+                if(successfulItems.length === 0) { setError('沒有可供下載的成功圖片。'); return; }
+
+                for (const item of successfulItems) {
+                    try {
+                        const response = await fetch(item.imageUrl);
+                        const blob = await response.blob();
+                        zip.file(`TONY_STUDIO_PRODUCT_SHOT_${item.id}.png`, blob);
+                    } catch(e) { console.error(`無法下載圖片 #${item.id}:`, e); }
+                }
+
+                zip.generateAsync({ type: 'blob' }).then(content => {
+                    const link = document.createElement('a');
+                    link.href = URL.createObjectURL(content);
+                    link.download = 'TONY_STUDIO_PRODUCT_SHOTS.zip';
+                    document.body.appendChild(link);
+                    link.click();
+                    document.body.removeChild(link);
+                });
+            };
+            
+            const getDynamicShotStyles = async (productImageFile, selectedStyle = null) => {
+                // Updated model version
+                const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+                
+                let prompt = `You are a world-class creative director for commercial photography. Analyze the provided product image. Your task is to brainstorm and generate 10 distinct, creative, and highly descriptive photography scene concepts that would be perfect for this specific product. Each concept should be a single, detailed string.`;
+                
+                if (selectedStyle) {
+                    prompt += `\n\n**IMPORTANT DIRECTIVE**: The user has specifically requested the visual style: "${selectedStyle.title} - ${selectedStyle.description}". All 10 generated scenes MUST strictly adhere to this specific aesthetic theme, but provide creative variations (angles, props, lighting) within that theme.`;
+                } else {
+                    prompt += `\nConsider the product's category, material, color, and potential target audience. The scenes should be varied, covering different styles like minimalist, lifestyle, abstract, dramatic, natural, etc.`;
+                }
+
+                const payload = {
+                    contents: [{
+                        parts: [
+                            { text: prompt },
+                            { inlineData: { mimeType: productImageFile.file.type, data: productImageFile.base64 } }
+                        ]
+                    }],
+                    generationConfig: {
+                        responseMimeType: "application/json",
+                        responseSchema: {
+                            type: "OBJECT",
+                            properties: { "scenes": { type: "ARRAY", items: { type: "STRING" } } },
+                            required: ["scenes"]
+                        }
+                    }
+                };
+
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    const errorText = await response.text();
+                    console.error("API Error Details:", errorText);
+                    throw new Error("API call for generating shot styles failed.");
+                }
+
+                const result = await response.json();
+                const jsonText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                const parsedJson = JSON.parse(jsonText);
+                
+                if (parsedJson.scenes && Array.isArray(parsedJson.scenes) && parsedJson.scenes.length > 0) {
+                    const fallbackStyles = [
+                        'An elegant studio setup on a pedestal, draped with flowing silk fabric that catches the light to create beautiful, soft highlights.',
+                        'An extreme macro-level detail shot, focusing on a specific texture or feature of the product with an incredibly shallow depth of field.',
+                        'A luxurious flat lay on rich velvet fabric, surrounded by opulent props.',
+                        'An ultra-minimalist, architectural shot on a stark concrete ledge, casting long, graphic shadows under a single, harsh light source.',
+                        'A moody, cinematic shot on a wet, reflective slate surface, with dramatic side lighting and hints of atmospheric mist.',
+                    ];
+                    while(parsedJson.scenes.length < 10) {
+                        parsedJson.scenes.push(fallbackStyles[parsedJson.scenes.length % fallbackStyles.length] + ` (for product: ${productDescription.split('\n')[0]})`);
+                    }
+                    return parsedJson.scenes.slice(0, 10);
+                } else {
+                    throw new Error("AI did not return scene descriptions in the correct format.");
+                }
+            };
+
+            const runSingleImageGeneration = async (index, shotStyle, productImage, logoImages) => {
+                try {
+                    const getAspectRatioDescription = (ratio) => {
+                        switch (ratio) {
+                            case '1:1': return 'a perfectly square image';
+                            case '16:9': return 'a wide, cinematic, horizontal image (landscape orientation)';
+                            case '9:16': return 'a tall, vertical image (portrait orientation)';
+                            case '4:3': return 'a standard horizontal image (landscape orientation)';
+                            case '4:5': return 'a tall vertical image, common for social media posts (portrait orientation)';
+                            default: return `an image with a ${ratio} ratio`;
+                        }
+                    };
+                    const aspectRatioDescription = getAspectRatioDescription(aspectRatio);
+
+                    let textPrompt = `**ABSOLUTE NON-NEGOTIABLE RULES**\n`
+                    + `1.  **THE GOLDEN RULE: PRODUCT FIDELITY**. You have been given an image of a specific product. This is your subject. You are FORBIDDEN from altering, modifying, re-creating, or changing this product in any way. Your ONLY task is to perfectly extract this exact product and place it into a new scene. Think of it like a professional Photoshop artist perfectly cutting out a product from its background and placing it into a new photograph. The cutout (the product) MUST remain identical to the original.\n`
+                    + `2.  **ASPECT RATIO**. The generated image's dimensions MUST strictly adhere to a **${aspectRatio}** aspect ratio, meaning you must produce **${aspectRatioDescription}**. This is a critical technical requirement.\n`
+                    + `3.  **REALISTIC SCALING & PROPORTION**. Based on the product and the new scene you are creating, you MUST intelligently determine a realistic size for the product. It must not look like a giant's version or a miniature toy. For example, a watch should look natural on a tabletop; a bottle of wine should be proportional to a wine glass. The product's scale MUST be believable and harmonious with the new environment.\n\n`
+                    + `**PERSONA & GOAL**\n`
+                    + `You are a world-class commercial product photographer AND a professional graphic designer, a master of lighting, composition, and creating evocative moods. Your goal is to create a photorealistic, high-end commercial photograph for the provided product based on the specific creative direction below.\n\n`
+                    + `**CREATIVE DIRECTION FOR THIS SHOT**\n`
+                    + `* **Scene & Style**: Create a **${shotStyle}**.\n`;
+
+
+                    if (composition.includes('clean')) {
+                        textPrompt += `* **Compositional Elements**: This is a CLEAN shot. Create a minimalist scene focusing purely on the product. Use a simple, elegant background, perfect lighting to highlight the product's form and texture, and a strong composition. There must be NO additional text, logos, or distracting elements.\n\n`;
+                    } else {
+                        if (composition.includes('with_logo') && logoImages.length > 0) {
+                            textPrompt += `* **Logo Integration**: You have been provided with one or more logo images. Subtly and harmoniously integrate ONE of these provided logos into the scene. Do not create a new logo. Use one of the logos given to you. Good placement options include a tasteful placement in a corner, as a faint watermark, or naturally integrated onto a surface within the scene (e.g., embossed on leather, printed on a card).\n`;
+                        }
+                        if ((composition.includes('with_description') || composition.includes('with_slogan')) && productDescription) {
+                            textPrompt += `* **Text Integration**: Incorporate the following text into the image using elegant, minimalist typography that matches the overall aesthetic: "${productDescription}"\n`;
+                        }
+                        if (composition.includes('with_effects')) {
+                            textPrompt += `* **Effects Integration**: Enhance the scene with dynamic, professional, and physically-accurate effects. For a drink, this could be realistic condensation or splashes. For a cosmetic product, beautiful light caustics. For tech, sleek light trails. The effects must be premium and believable.\n`;
+                        }
+                    }
+                    
+                    textPrompt += `\n**FINAL CHECKS (MANDATORY)**\n`
+                    + `Before finishing, double-check that you have followed all ABSOLUTE NON-NEGOTIABLE RULES. The product must be IDENTICAL to the one provided, the aspect ratio must be exactly ${aspectRatio}, and the product's size must be realistic within the scene.`
+
+                    const parts = [
+                        { text: textPrompt },
+                        { inlineData: { mimeType: productImage.file.type, data: productImage.base64 } }
+                    ];
+            
+                    if (composition.includes('with_logo') && logoImages.length > 0) {
+                        for (const logo of logoImages) {
+                            parts.push({
+                                inlineData: {
+                                    mimeType: logo.file.type,
+                                    data: logo.base64
+                                }
+                            });
+                        }
+                    }
+
+                    const imageUrl = await generateImageWithRetry(parts, apiKey);
+                    setGeneratedImages(prev => prev.map((img, i) => i === index ? { ...img, status: 'success', imageUrl } : img));
+                } catch (err) {
+                    console.error(`Failed for image #${index + 1}:`, err);
+                    setGeneratedImages(prev => prev.map((img, i) => i === index ? { ...img, status: 'failed' } : img));
+                }
+            };
+            
+            const regenerateImage = (index) => {
+                const imageToRegen = generatedImages[index];
+                if(imageToRegen) {
+                    setGeneratedImages(prev => prev.map((img, i) => i === index ? { ...img, status: 'regenerating' } : img));
+                    runSingleImageGeneration(index, imageToRegen.shotStyle, productImage, logoImages);
+                }
+            };
+
+            const handleGenerate = async () => {
+                if (!productImage) {
+                    setError("請務必上傳一張主要商品圖片！");
+                    window.scrollTo(0, 0);
+                    return;
+                }
+                setIsLoading(true);
+                setError(null);
+                resultsRef.current?.scrollIntoView({ behavior: 'smooth' });
+
+                try {
+                    setLoadingMessage('AI 創意總監分析商品中...');
+                    const shotStyles = await getDynamicShotStyles(productImage, selectedStyle);
+
+                    setLoadingMessage('AI 攝影師生成作品中...');
+                    const initialImages = Array.from({ length: 10 }, (_, i) => ({
+                        id: i + 1,
+                        status: 'pending',
+                        imageUrl: null,
+                        aspectRatio: aspectRatio,
+                        shotStyle: shotStyles[i]
+                    }));
+                    setGeneratedImages(initialImages);
+
+                    const generationPromises = initialImages.map((image, index) =>
+                        runSingleImageGeneration(index, image.shotStyle, productImage, logoImages)
+                    );
+                    await Promise.all(generationPromises);
+                } catch (err) {
+                    console.error("Image generation process failed:", err);
+                    setError("圖片生成過程失敗，請檢查 API Key 與主控台。");
+                } finally {
+                    setIsLoading(false);
+                    setLoadingMessage('');
+                }
+            };
+
+            // If no API Key, show the setup modal
+            if (!apiKey) {
+                return <ApiKeyModal onSave={handleSaveApiKey} />;
+            }
+
+            // --- Render Main App ---
+            return (
+                <>
+                    <AnimatePresence>
+                        {enlargedImageUrl && <EnlargePreviewModal imageUrl={enlargedImageUrl} onClose={() => setEnlargedImageUrl(null)} />}
+                        {socialModalOpen && <SocialMediaModal isOpen={socialModalOpen} onClose={() => setSocialModalOpen(false)} data={socialData} isLoading={isSocialLoading} />}
+                    </AnimatePresence>
+
+                    <div className="bg-slate-900 text-slate-200 min-h-screen flex flex-col items-center p-4 sm:p-6 md:p-8 pb-20">
+                        {error && <div className="fixed top-5 z-50 p-4 bg-red-500/10 text-red-300 border border-red-500/30 rounded-lg shadow-lg flex justify-between items-center w-11/12 max-w-2xl"><span>{error}</span><button onClick={() => setError(null)} className="ml-4 font-bold p-1 rounded-full hover:bg-white/10"><IconXMark className="w-5 h-5"/></button></div>}
+                        
+                        <div className="w-full max-w-4xl mx-auto">
+                            <header className="text-center my-12 relative">
+                                <button onClick={handleLogout} className="absolute top-0 right-0 text-xs text-slate-500 hover:text-red-400 transition-colors">
+                                    重設 API Key
+                                </button>
+                                <h1 className="text-4xl sm:text-5xl lg:text-6xl font-black tracking-tight text-white leading-tight">
+                                    <span className="block text-3xl sm:text-4xl lg:text-5xl font-bold text-indigo-400 tracking-wider">TONY STUDIO</span>
+                                    AI ✨ 商品攝影產生器
+                                </h1>
+                                <p className="mt-6 text-base sm:text-lg text-slate-400 max-w-2xl mx-auto">上傳商品圖片，定義您的攝影風格，讓世界級的 AI 攝影師為您創造專業級的商品照片。</p>
+                            </header>
+
+                            <main className="flex flex-col gap-6">
+                                <Section title="上傳商品" step="1" description="這是您想為其生成新場景的主要產品。">
+                                    <ImageUploader onImageUpload={(file) => handleSingleImageUpload(file, setProductImage)} preview={productImage?.preview} title="主要商品" description="點擊或拖曳檔案至此" className="aspect-video" />
+                                </Section>
+
+                                <Section title="AI 創意總監 (風格建議)" step="1.5" optional description="不知道要用什麼風格？讓 AI 分析您的商品並提供專業建議。">
+                                    {!productImage ? (
+                                        <div className="text-center py-8 text-slate-500 bg-slate-800/50 rounded-lg border border-dashed border-slate-700">
+                                            請先上傳商品圖片以啟用此功能
+                                        </div>
+                                    ) : (
+                                        <div>
+                                            {suggestedStyles.length === 0 ? (
+                                                <div className="text-center">
+                                                    <button onClick={handleAnalyzeProductStyles} disabled={isAnalyzingStyles} className="px-6 py-3 bg-indigo-600/20 text-indigo-300 border border-indigo-500/50 rounded-lg hover:bg-indigo-600/30 transition-all flex items-center justify-center gap-2 mx-auto font-semibold">
+                                                        {isAnalyzingStyles ? <div className="animate-spin h-5 w-5 border-2 border-indigo-500 rounded-full border-t-transparent"></div> : <IconMagic />}
+                                                        啟動 AI 風格分析
+                                                    </button>
+                                                </div>
+                                            ) : (
+                                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                                    {suggestedStyles.map((style, idx) => (
+                                                        <div 
+                                                            key={idx} 
+                                                            onClick={() => setSelectedStyle(selectedStyle === style ? null : style)}
+                                                            className={`p-4 rounded-lg border cursor-pointer transition-all hover:scale-[1.02] ${selectedStyle === style ? 'bg-indigo-900/40 border-indigo-500 ring-1 ring-indigo-500' : 'bg-slate-800 border-slate-700 hover:border-slate-500'}`}
+                                                        >
+                                                            <div className="flex justify-between items-start mb-1">
+                                                                <h4 className="font-bold text-white text-lg">{style.title}</h4>
+                                                                {selectedStyle === style && <span className="text-indigo-400"><svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" /></svg></span>}
+                                                            </div>
+                                                            <p className="text-sm text-slate-400">{style.description}</p>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
+                                            <div className="mt-4 flex justify-between items-center text-xs text-slate-500">
+                                                <span>* 選擇一個風格將會引導接下來生成的 10 張照片走向該主題。</span>
+                                                {suggestedStyles.length > 0 && <button onClick={() => setSuggestedStyles([])} className="hover:text-slate-300">重新分析</button>}
+                                            </div>
+                                        </div>
+                                    )}
+                                </Section>
+
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                    <Section title="上傳 LOGO" step="2" optional description="最多可上傳 5 個 LOGO，AI 會將它們巧妙地融入畫面中。">
+                                        <div className="grid grid-cols-3 gap-2">
+                                            {logoImages.map(logo => (
+                                                <div key={logo.id} className="relative group aspect-square">
+                                                    <img src={logo.preview} alt="logo preview" className="w-full h-full object-contain rounded-md bg-slate-800" />
+                                                    <button onClick={() => removeLogo(logo.id)} className="absolute -top-1 -right-1 w-5 h-5 bg-red-500 rounded-full flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity">
+                                                        <IconXMark className="w-3 h-3"/>
+                                                    </button>
+                                                </div>
+                                            ))}
+                                            {logoImages.length < 5 && (
+                                                <button onClick={() => logoFileInputRef.current.click()} className="flex flex-col items-center justify-center aspect-square bg-slate-800 rounded-lg border-2 border-dashed border-slate-700 hover:border-indigo-500 transition-colors">
+                                                    <IconPlus />
+                                                    <span className="text-xs mt-1 text-slate-400">新增 LOGO</span>
+                                                </button>
+                                            )}
+                                        </div>
+                                        <input type="file" ref={logoFileInputRef} onChange={e => handleMultiImageUpload(e.target.files)} accept="image/png, image/jpeg" className="hidden" multiple />
+                                    </Section>
+                                    <Section title="商品描述與標語" step="3" optional description="您可以自行輸入描述，或點擊按鈕讓 AI 根據您的商品圖片生成專業標語。">
+                                        <div className="flex flex-col">
+                                            <textarea value={productDescription} onChange={e => setProductDescription(e.target.value)} placeholder="可自行輸入，或由 AI 自動生成標題與副標題..." rows="4" className="w-full flex-grow bg-slate-800 border-2 border-dashed border-slate-700 text-slate-200 rounded-lg p-4 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent resize-none transition-colors"></textarea>
+                                            <button onClick={handleGenerateSlogan} disabled={isSloganLoading || !productImage} className="mt-2 w-full flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold bg-indigo-600/50 text-indigo-200 rounded-lg hover:bg-indigo-600/70 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+                                                {isSloganLoading ? <div className="animate-spin rounded-full h-4 w-4 border-t-2 border-b-2 border-current"></div> : <IconSparkles className="w-4 h-4" />}
+                                                AI 智能生成 (標題/副標題)
+                                            </button>
+                                        </div>
+                                    </Section>
+                                </div>
+
+                                <Section title="規格選擇" step="4" description="客製化您的圖片尺寸與最終呈現的視覺元素。">
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-8">
+                                        <div>
+                                            <p className="font-semibold text-slate-200 mb-3">尺寸比例</p>
+                                            <div className="flex flex-wrap gap-2">
+                                                {['1:1', '4:3', '4:5', '16:9', '9:16'].map(ratio => (
+                                                    <button key={ratio} onClick={() => setAspectRatio(ratio)} className={`flex-grow p-3 rounded-lg font-semibold transition-all duration-200 ${aspectRatio === ratio ? 'bg-indigo-600 text-white scale-105 shadow-lg shadow-indigo-500/20' : 'bg-slate-700 hover:bg-slate-600 text-slate-300'}`}>{ratio}</button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <p className="font-semibold text-slate-200 mb-3">作品呈現選項</p>
+                                            <div className="grid grid-cols-2 gap-2">
+                                                {[ {id: 'clean', label: '完全不含'}, {id: 'with_logo', label: '包含 LOGO'}, {id: 'with_slogan', label: '包含標語'}, {id: 'with_effects', label: '包含效果'} ].map(opt => (
+                                                    <button key={opt.id} onClick={() => handleCompositionChange(opt.id)} disabled={(opt.id === 'with_logo' && logoImages.length === 0) || (opt.id === 'with_slogan' && !productDescription)} className={`p-3 rounded-lg text-sm transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed ${composition.includes(opt.id) ? 'bg-indigo-600 text-white scale-105 shadow-lg shadow-indigo-500/20' : 'bg-slate-700 hover:bg-slate-600 text-slate-300'}`}>{opt.label}</button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    </div>
+                                </Section>
+
+                                <div className="mt-6 text-center p-6 bg-slate-800/80 rounded-xl border border-slate-700 backdrop-blur-sm shadow-2xl">
+                                    <Button onClick={handleGenerate} disabled={isLoading} primary className="w-full max-w-md mx-auto text-lg py-4">
+                                        {isLoading ? <div className="animate-spin rounded-full h-5 w-5 border-t-2 border-b-2 border-current"></div> : <IconSparkles className="w-6 h-6"/>}
+                                        <span>{isLoading ? loadingMessage : '生成 10 張專業商品攝影'}</span>
+                                    </Button>
+                                </div>
+                            </main>
+
+                            <div ref={resultsRef}>
+                                <AnimatePresence>
+                                {generatedImages.length > 0 && (
+                                    <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="mt-20">
+                                        <div className="flex flex-col gap-4 sm:flex-row sm:justify-between sm:items-center mb-8">
+                                            <h2 className="text-3xl font-bold text-white text-center sm:text-left">專業攝影成果</h2>
+                                            {generatedImages.some(m => m.status === 'success') && !isLoading && (
+                                                <Button onClick={handleDownloadAll} className="bg-slate-700 text-white hover:bg-slate-600">
+                                                    <IconDownload /><span>下載全部 (ZIP)</span>
+                                                </Button>
+                                            )}
+                                        </div>
+                                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-5">
+                                            {generatedImages.map((image, index) => (
+                                                <ResultCard 
+                                                    key={image.id}
+                                                    result={image} 
+                                                    onRegenerate={() => regenerateImage(index)}
+                                                    onDownload={() => downloadImage(image.imageUrl, image.id)}
+                                                    onPreview={() => setEnlargedImageUrl(image.imageUrl)}
+                                                    onGenerateCopy={() => openSocialModal(image.imageUrl)}
+                                                />
+                                            ))}
+                                        </div>
+                                    </motion.div>
+                                )}
+                                </AnimatePresence>
+                            </div>
+
+                            <footer className="text-center mt-20 text-slate-500 text-sm border-t border-slate-800 pt-8">
+                                <p className="font-semibold text-slate-400">TONY STUDIO</p>
+                                <p className="mt-2 max-w-3xl mx-auto text-xs sm:text-sm">這款 AI 商品攝影產生器由 TONY YANG (楊文澤) 老師設計，旨在將頂尖的攝影美學與 AI 技術結合，賦能每一位創作者。</p>
+                            </footer>
+                        </div>
+                    </div>
+                </>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
